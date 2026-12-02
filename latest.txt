@@ -1,4 +1,4 @@
-BSC · Informe 2026-12-01 · hora de Cuba
+BSC · Informe 2026-12-02 · hora de Cuba
 Estado: REQUIERE_REVISION.
 Tokens observados: 33782; nacimientos capturados: 24239.
 Con 24 horas de cadena verificadas: no verificable.
