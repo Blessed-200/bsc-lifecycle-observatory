@@ -1,13 +1,13 @@
 BSC · Informe 2026-12-05 · hora de Cuba
 Estado: REQUIERE_REVISION.
-Tokens observados: 38749; nacimientos capturados: 27737.
+Tokens observados: 38850; nacimientos capturados: 27793.
 Con 24 horas de cadena verificadas: no verificable.
-Ya tienen edad de 24 horas: 27737.
+Ya tienen edad de 24 horas: 27793.
 Huecos de cadena: requieren revisión; ver detalles.
 Huecos de precios/otros proveedores: no cuantificados por token; no se suponen completos.
-Errores nuevos: {"http_403": 6}.
-Cambios de calidad: {"gmgn_activity_read_failure": 237, "gmgn_early_read_failure": 51, "negative_event_balance": 4863, "security_token_missing": 1}.
-GMGN/Ave: ave_early=NO_DATA, gmgn_early=UNAVAILABLE.
+Errores nuevos: {"http_403": 24, "cycle_failure": 3}.
+Cambios de calidad: {"gmgn_activity_read_failure": 836, "gmgn_early_read_failure": 212, "negative_event_balance": 4934, "security_token_missing": 7, "cycle_read_failure": 3}.
+GMGN/Ave: ave_early=OK, gmgn_early=UNAVAILABLE.
 Los balances negativos de Transfer son reconstrucciones incompletas, no pérdidas de una billetera.
 Aptitud para estrategias: no verificada. No se calcularon ganancias ni se abrió el bloque ciego.
 Billetera desconectada. Cero transacciones autorizadas.
