@@ -1,8 +1,8 @@
-BSC · Informe 2026-12-08 · hora de Cuba
+BSC · Informe 2026-12-09 · hora de Cuba
 Estado: REQUIERE_REVISION.
-Tokens observados: 47477; nacimientos capturados: 33350.
+Tokens observados: 47810; nacimientos capturados: 33573.
 Con 24 horas de cadena verificadas: no verificable.
-Ya tienen edad de 24 horas: 33350.
+Ya tienen edad de 24 horas: 33573.
 Huecos de cadena: requieren revisión; ver detalles.
 Huecos de precios/otros proveedores: no cuantificados por token; no se suponen completos.
 Errores nuevos: {"cycle_failure": 12, "session_failure": 1}.
