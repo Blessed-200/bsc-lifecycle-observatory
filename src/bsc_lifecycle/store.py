@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from bsc_lifecycle import shadow
 from bsc_lifecycle.codec import CONTRACTS, ZERO, address, decode
 
 CORE = frozenset(
@@ -102,6 +103,7 @@ class Store:
             CREATE INDEX IF NOT EXISTS entity_stream ON entities(stream);
             CREATE TABLE IF NOT EXISTS quality(kind TEXT PRIMARY KEY,count INTEGER NOT NULL);
         """)
+        self.db.executescript(shadow.SCHEMA)
         version = self.get("version")
         if version not in (None, 1):
             raise ValueError("incompatible lifecycle state")
@@ -232,7 +234,15 @@ class Store:
             return {v: k for k, v in CONTRACTS.items()}
         return {r["address"]: r["kind"] for r in self.db.execute("SELECT * FROM entities WHERE stream=?", (stream,))}
 
-    def commit_range(self, stream: str, end: int, end_hash: str, logs: list[dict[str, Any]]) -> None:
+    def commit_range(
+        self,
+        stream: str,
+        end: int,
+        end_hash: str,
+        logs: list[dict[str, Any]],
+        *,
+        shadow_clock: tuple[int, int] | None = None,
+    ) -> None:
         members = self.members(stream)
         with self.db:
             cursor = self.db.execute("SELECT cursor FROM streams WHERE name=?", (stream,)).fetchone()[0]
@@ -241,8 +251,11 @@ class Store:
             # Raw archives retain all history. Only the current range needs duplicate keys in state.
             # Stream ownership of addresses is immutable; ranges never overlap or rewind.
             self.db.execute("DELETE FROM seen WHERE stream=?", (stream,))
-            for log in sorted(logs, key=lambda x: (int(x["blockNumber"], 16), int(x["logIndex"], 16))):
+            ordered = sorted(logs, key=lambda x: (int(x["blockNumber"], 16), int(x["logIndex"], 16)))
+            for log in ordered:
                 self.apply(log, members[log["address"].lower()], stream)
+            if shadow_clock is not None and stream != "protocols":
+                shadow.record(self.db, stream, cursor, end, *shadow_clock, ordered)
             self.db.execute(
                 "UPDATE streams SET cursor=?,hash=?,updated=? WHERE name=?", (end, end_hash, time.time(), stream)
             )

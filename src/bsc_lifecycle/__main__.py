@@ -15,6 +15,7 @@ from typing import Any
 
 import aiohttp
 
+from bsc_lifecycle import shadow
 from bsc_lifecycle.archive import Github, publish, restore
 from bsc_lifecycle.collector import Collector
 from bsc_lifecycle.network import RPC_URLS, Reader, ReadError
@@ -110,6 +111,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                 remaining = min(20, max(0, deadline - time.monotonic()))
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=remaining)
+            if collector.cycles == 0 and failures:
+                raise ReadError("session ended without a successful read cycle")
         except BaseException as exc:
             journal.write("session_failure", {"error_type": type(exc).__name__, "at": time.time()})
             store.set("last_session", {"status": "FAILED", "error_type": type(exc).__name__, "at": time.time()})
@@ -120,7 +123,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             store.db.commit()
             journal.flush()
             atomic(root / "status.json", encoded(store.status()))
-            if archive and store.get("initial_block") is not None:
+            if args.paper_stake_wei is not None:
+                overview = shadow.report(
+                    store.db, stake=args.paper_stake_wei, gas=args.paper_gas_wei, tax_bps=args.paper_tax_bps
+                )
+                atomic(root / "shadow.json", encoded(overview))
+            if archive and store.get("initial_block") is not None and (collector.committed_ranges or not failures):
                 result = publish(store, journal, root, archive, origin)
             journal.file.close()
             store.db.close()
@@ -137,7 +145,19 @@ def main() -> None:
     parser.add_argument("--bootstrap", action="store_true")
     parser.add_argument("--trust-env", action="store_true")
     parser.add_argument("--research-priority", action="store_true", help="Extra scan slots for recent DEX migrations")
+    parser.add_argument("--paper-stake-wei", type=int)
+    parser.add_argument("--paper-gas-wei", type=int)
+    parser.add_argument("--paper-tax-bps", type=int)
     args = parser.parse_args()
+    paper = (args.paper_stake_wei, args.paper_gas_wei, args.paper_tax_bps)
+    if any(x is not None for x in paper) and (
+        not args.research_priority
+        or any(x is None for x in paper)
+        or args.paper_stake_wei <= 0
+        or args.paper_gas_wei < 0
+        or not 0 <= args.paper_tax_bps < 10_000
+    ):
+        parser.error("paper output needs research priority and valid stake, gas, and tax assumptions")
     if not 0 < args.minutes <= 300 or not 1 <= args.lookback_blocks <= 100000:
         parser.error("invalid duration or lookback")
     if not 60 <= args.checkpoint_seconds <= 1800:

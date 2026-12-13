@@ -13,12 +13,19 @@ los workflows programados ni los punteros de estado. No es necesario descargar u
   snapshots de SQLite de los diarios o hacer checkpoints más pequeños según el componente dominante.
 - La opción **`--research-priority`** da hasta dos turnos adicionales a flujos de pools V2 con
   migración explícita `LaunchedToDEX`, solo si el recolector está cerca del bloque finalizado.
-  No reemplaza los doce turnos históricos y no usa mera creación de par como prueba de financiación.
-  Es un alcance inicial (evento Flap), no cobertura de todos los lanzamientos. Desactivada por defecto.
+  No reemplaza los doce turnos históricos. La captura de investigación exige migración explícita y
+  el primer Sync con reservas positivas, no mera creación del par. Registra reservas y flujo de pools
+  V2 con WBNB dentro de la misma transacción SQLite que avanza el cursor. Alcance inicial Flap, opt-in.
 - El evaluador en sombra compara una regla congelada (flujo neto comprador positivo tras los primeros
   15 min) contra todas las mismas oportunidades, con salida prevista 30 min después. La alimentación
-  continua del simulador de ejecución aún no está conectada; el evaluador consume intentos verificados
-  como JSONL. No extrapola reservas observadas tarde ni atribuye dinero a salidas no verificadas.
+  de eventos ya está conectada a una simulación indicativa de AMM; la ejecución de un contrato desde
+  una cuenta simulada es una prueba posterior separada. No extrapola reservas observadas tarde ni
+  atribuye dinero a salidas no verificadas.
+- Antes de aceptar logs, cada proveedor debe reproducir un Sync conocido de un lote verificado, con
+  coincidencia de bloque, hash, transacción, índice, tipo y dirección. El éxito se conserva cinco
+  minutos. Un resultado vacío para este control bloquea ese proveedor aunque sirva encabezados; los
+  demás se intentan y, si ninguno pasa, el cursor no se mueve. El control no garantiza que cualquier
+  otro log esté disponible; vigilar cobertura y fallos.
 
 ## Resultado comprobado, no retorno esperado
 
@@ -33,6 +40,19 @@ Con el nuevo lector se puede restaurar fuera de producción el lote
 El cursor de protocolo local restaurado es **138525625**; su siguiente bloque sería **138525626**.
 No se promovió el respaldo ni se cambió el puntero público. Si el puntero avanzó, no volverlo atrás:
 verificar parentesco, tramos, hash de cadena y restauración antes de cualquier promoción.
+
+## Piloto de captura a informe, sin billetera
+
+`PYTHONPATH=src python -m bsc_lifecycle --out <directorio-de-prueba> --minutes 60 --research-priority --paper-stake-wei 50000000000000000 --paper-gas-wei 1000000000000000 --paper-tax-bps 100`
+
+Usar un **directorio nuevo o una copia** de la base, nunca un directorio activo. Si no hay base, el
+arranque local requiere `--bootstrap` explícito. No pasar `--archive-repo` para ensayos: se evita
+publicar. `shadow.json` muestra ventanas modeladas y las no verificables. Para recalcular en privado
+desde el SQLite, `PYTHONPATH=src python -m bsc_lifecycle.shadow <state.sqlite> --stake-wei 50000000000000000 --gas-wei 1000000000000000 --tax-bps 100`.
+Las cifras de gas e impuestos son supuestos explícitos del escenario, no lecturas del contrato. Se
+modelan ambas comisiones V2, impacto y tributo por pierna con enteros, y se limita el tamaño al 0,25 %
+de la reserva cotizada. Una ventana sin observaciones oportunas queda pendiente. La salida se
+distingue como indicativa y nunca verifica ejecución, posibilidad de venta ni una estrategia.
 
 ## Entrada del evaluador
 

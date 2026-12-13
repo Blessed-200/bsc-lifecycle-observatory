@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
@@ -52,6 +53,7 @@ class Collector:
         self.store, self.journal, self.reader = store, journal, reader
         self.research_priority = research_priority
         self.cycles = 0
+        self.committed_ranges = 0
         self.last_enrichment = 0.0
 
     async def scan(self, name: str, head: int, *, span: int = 500) -> bool:
@@ -114,9 +116,11 @@ class Collector:
             },
         )
         self.journal.flush()  # raw bytes durable before the database cursor advances
-        self.store.commit_range(name, end, after["hash"], logs)
+        clock = (int(after["timestamp"], 16), math.ceil(time.time())) if self.research_priority else None
+        self.store.commit_range(name, end, after["hash"], logs, shadow_clock=clock)
         self.store.set("covered_time:" + name, int(after["timestamp"], 16))
         self.store.db.commit()
+        self.committed_ranges += 1
         return True
 
     async def enrich(self) -> None:

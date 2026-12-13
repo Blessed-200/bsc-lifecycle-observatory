@@ -14,6 +14,14 @@ import aiohttp
 from bsc_lifecycle.store import Journal, sha
 
 RPC_URLS = ("https://bsc-rpc.publicnode.com", "https://bsc-dataseed.bnbchain.org", "https://bsc-dataseed1.defibit.io")
+# An original Sync retained in a SHA-verified repository checkpoint.
+CANARY_BLOCK = 138_511_581
+CANARY_ADDRESS = "0x4096724aeaa0f52a9a732c3ca581fcbc3a66e10d"
+CANARY_BLOCK_HASH = "0xf12bdbe01e3372557e072f262f50c3fd6467833c0d0e6479c5b2e7debf538ce6"
+CANARY_TX = "0xe9c6bc44236129b519ef719195ed6ed6e92cc3a6924808fd8c621b9409def42a"
+CANARY_INDEX = "0x90"
+CANARY_TOPIC = "0x1c411e9a96e071241c2f21f7726b17ae89e3cab4c78be50e062b03a9fffbbad1"
+
 READ_METHODS = frozenset(
     {
         "eth_chainId",
@@ -44,6 +52,7 @@ class Reader:
             raise ValueError("no RPC endpoints")
         self.session, self.journal, self.urls = session, journal, urls
         self.verified: set[str] = set()
+        self.logs_verified_until: dict[str, float] = {}
         self.cooldown: dict[str, float] = {}
         self.next_rpc = 0.0
         self.serial = 0
@@ -121,6 +130,34 @@ class Reader:
             raise ReadError("missing RPC result")
         return result["result"]
 
+    async def verify_logs(self, url: str, source: str) -> None:
+        if self.logs_verified_until.get(url, 0) > time.monotonic():
+            return
+        block = hex(CANARY_BLOCK)
+        try:
+            logs = await self._one(
+                url, "eth_getLogs", [{"fromBlock": block, "toBlock": block, "address": [CANARY_ADDRESS]}]
+            )
+            ok = isinstance(logs, list) and any(
+                isinstance(log, dict)
+                and log.get("removed") is False
+                and log.get("address") == CANARY_ADDRESS
+                and log.get("blockNumber") == block
+                and log.get("blockHash") == CANARY_BLOCK_HASH
+                and log.get("transactionHash") == CANARY_TX
+                and log.get("logIndex") == CANARY_INDEX
+                and isinstance(log.get("topics"), list)
+                and log["topics"][:1] == [CANARY_TOPIC]
+                for log in logs
+            )
+        except ReadError:
+            ok = False
+        self.journal.write("rpc_log_control", {"source": source, "block": CANARY_BLOCK, "passed": ok})
+        if not ok:
+            self.cooldown[source] = max(self.cooldown.get(source, 0), time.time() + 120)
+            raise ReadError("known log omitted; provider quarantined")
+        self.logs_verified_until[url] = time.monotonic() + 300
+
     async def rpc(self, method: str, params: list[Any]) -> Any:
         if method not in READ_METHODS:
             raise ValueError("RPC mutation forbidden")
@@ -134,11 +171,15 @@ class Reader:
                         self.cooldown[source] = time.time() + 3600
                         raise ReadError("wrong chain")
                     self.verified.add(url)
+                if method == "eth_getLogs":
+                    await self.verify_logs(url, source)
                 return await self._one(url, method, params)
             except Oversize:
                 raise
             except ReadError:
                 continue
+        if method == "eth_getLogs":
+            raise ReadError("no RPC provider passed the log control and returned the requested range")
         raise ReadError("all RPC providers unavailable or cooling down")
 
     async def block(self, number: int | str) -> dict[str, Any]:

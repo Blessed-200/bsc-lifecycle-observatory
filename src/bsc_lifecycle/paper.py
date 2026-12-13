@@ -33,15 +33,18 @@ class Opportunity:
     def decision_at(self) -> int:
         return self.funding_at + ENTRY_SECONDS
 
-    def pnl(self) -> int | None:
-        """Quote units; upstream simulation must include fee, tax, and price impact."""
+    def signal_available(self) -> bool:
         deadline = self.decision_at
-        valid_signal = (
+        return (
             0 <= self.funding_at <= self.funding_received_at <= deadline
             and self.funding_at <= self.flow_through <= self.flow_received_at <= deadline
             and deadline - MAX_DELAY_SECONDS <= self.flow_through
         )
-        if not valid_signal or not deadline <= self.entry_at <= deadline + MAX_DELAY_SECONDS:
+
+    def pnl(self, *, allow_modeled: bool = False) -> int | None:
+        """Quote units; upstream simulation must include fee, tax, and price impact."""
+        deadline = self.decision_at
+        if not self.signal_available() or not deadline <= self.entry_at <= deadline + MAX_DELAY_SECONDS:
             return None
         if self.outlay <= 0 or self.total_gas < 0:
             raise ValueError("invalid amounts")
@@ -58,7 +61,7 @@ class Opportunity:
                 raise ValueError("reverted exit cannot have proceeds")
             # Conservative mark: the stuck position contributes zero recoverable cash.
             return -self.outlay - self.total_gas
-        if self.state == "settled" and self.exit_cash is not None:
+        if (self.state == "settled" or (allow_modeled and self.state == "modeled")) and self.exit_cash is not None:
             if self.exit_cash < 0:
                 raise ValueError("negative exit proceeds")
             return self.exit_cash - self.outlay - self.total_gas
@@ -93,7 +96,7 @@ class Tally:
         }
 
 
-def compare(rows: list[Opportunity]) -> dict[str, object]:
+def compare(rows: list[Opportunity], *, allow_modeled: bool = False) -> dict[str, object]:
     """Same chronological universe; no quote currencies or future observations mixed."""
     days: dict[tuple[str, str], tuple[Tally, Tally]] = {}
     seen: set[str] = set()
@@ -103,12 +106,12 @@ def compare(rows: list[Opportunity]) -> dict[str, object]:
         seen.add(row.token.lower())
         day = datetime.fromtimestamp(row.decision_at, UTC).date().isoformat()
         base, candidate = days.setdefault((day, row.quote.lower()), (Tally(), Tally()))
-        net = row.pnl()
+        net = row.pnl(allow_modeled=allow_modeled)
         base.add(row, net)
-        if row.net_buy > 0:
+        if row.net_buy > 0 or not row.signal_available():
             candidate.add(row, net)
     return {
-        "mode": "paper_only",
+        "mode": "amm_scenario_not_execution" if allow_modeled else "paper_only",
         "execution_enabled": False,
         "strategic_advantage_validated": False,
         "days": [
