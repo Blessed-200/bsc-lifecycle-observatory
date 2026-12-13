@@ -91,6 +91,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS pools(address TEXT PRIMARY KEY,kind TEXT NOT NULL,
                 token0 TEXT NOT NULL,token1 TEXT NOT NULL,birth_block INTEGER NOT NULL,
                 facts TEXT NOT NULL DEFAULT '{}');
+            CREATE TABLE IF NOT EXISTS research_launches(pool TEXT PRIMARY KEY, block INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS research_launch_block ON research_launches(block);
             CREATE TABLE IF NOT EXISTS seen(id TEXT PRIMARY KEY,block INTEGER NOT NULL,event TEXT NOT NULL,
                 source TEXT NOT NULL,token TEXT,ts INTEGER,stream TEXT NOT NULL DEFAULT 'legacy');
             CREATE TABLE IF NOT EXISTS event_counts(event TEXT PRIMARY KEY,count INTEGER NOT NULL);
@@ -217,6 +219,10 @@ class Store:
             self.transfer(log["address"].lower(), fields)
         elif event in {"Sync", "Swap"} and source in {"pool_v2", "pool_v3"}:
             self.facts("pools", log["address"].lower(), {event: fields, "block": block, "ts": ts})
+        elif event == "LaunchedToDEX" and token and fields.get("pool"):
+            self.token(token, block)
+            self.facts("tokens", token, {event: fields, "last_protocol_block": block})
+            self.db.execute("INSERT OR IGNORE INTO research_launches VALUES (?,?)", (address(fields["pool"]), block))
         elif token and source in {"four_v2", "flap_curve", "flap_direct", "flap_vault"}:
             self.token(token, block)
             self.facts("tokens", token, {event: fields, "last_protocol_block": block})

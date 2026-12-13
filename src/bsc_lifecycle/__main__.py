@@ -61,7 +61,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     result: dict[str, Any] = {}
     async with aiohttp.ClientSession(trust_env=args.trust_env, timeout=aiohttp.ClientTimeout(total=30)) as session:
         reader = Reader(session, journal, urls)
-        collector = Collector(store, journal, reader)
+        collector = Collector(store, journal, reader, research_priority=args.research_priority)
         deadline = time.monotonic() + args.minutes * 60
         checkpoint_at = time.monotonic() + args.checkpoint_seconds
         failures = 0
@@ -136,6 +136,7 @@ def main() -> None:
     parser.add_argument("--archive-repo")
     parser.add_argument("--bootstrap", action="store_true")
     parser.add_argument("--trust-env", action="store_true")
+    parser.add_argument("--research-priority", action="store_true", help="Extra scan slots for recent DEX migrations")
     args = parser.parse_args()
     if not 0 < args.minutes <= 300 or not 1 <= args.lookback_blocks <= 100000:
         parser.error("invalid duration or lookback")

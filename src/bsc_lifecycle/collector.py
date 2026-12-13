@@ -48,8 +48,9 @@ def validate_logs(logs: Any, members: dict[str, str], start: int, end: int) -> l
 
 
 class Collector:
-    def __init__(self, store: Store, journal: Journal, reader: Reader) -> None:
+    def __init__(self, store: Store, journal: Journal, reader: Reader, *, research_priority: bool = False) -> None:
         self.store, self.journal, self.reader = store, journal, reader
+        self.research_priority = research_priority
         self.cycles = 0
         self.last_enrichment = 0.0
 
@@ -187,6 +188,20 @@ class Collector:
         await collect_wallet_sources(self.store, self.journal, self.reader)
         self.journal.flush()
 
+    def priority_streams(self, frontier: int, finalized: int) -> list[str]:
+        """Reserve two extra slots for recently observed, explicitly migrated V2 pools."""
+        if not self.research_priority or finalized - frontier > 300:
+            return []
+        rows = self.store.db.execute(
+            """SELECT s.name
+            FROM research_launches l JOIN pools p ON l.pool=p.address
+            JOIN entities e ON p.address=e.address JOIN streams s ON e.stream=s.name
+            WHERE p.kind='pool_v2' AND s.cursor<? AND l.block BETWEEN ? AND ?
+            GROUP BY s.name ORDER BY s.updated, s.name LIMIT 2""",
+            (frontier, frontier - 10_000, frontier),
+        )
+        return [str(r[0]) for r in rows]
+
     async def cycle(self) -> None:
         head = await self.reader.block("finalized")
         age = time.time() - int(head["timestamp"], 16)
@@ -212,6 +227,13 @@ class Collector:
             ORDER BY updated,start_block LIMIT 12""",
             (frontier,),
         ).fetchall()
+        pending_ids = {row[0] for row in pending}
+        for name in self.priority_streams(frontier, height):
+            if name not in pending_ids:
+                try:
+                    await self.scan(name, frontier, span=2_000)
+                except ReadError as exc:
+                    self.journal.write("research_priority_failure", {"stream": name, "error": str(exc)})
         for row in pending:
             # Old, quiet entities can catch up hours without thousands of empty small calls.
             # Dense responses are recursively split and no cursor skips an incomplete range.

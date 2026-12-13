@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -15,14 +17,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from bsc_lifecycle.store import Journal, Store, atomic, encoded, sha
+from bsc_lifecycle.store import Journal, Store, encoded
 
 BRANCH = "lifecycle-state"
 HEAD_FILE = "lifecycle-head.json"
+ARCHIVE_LIMIT_BYTES = 768_000_000
+CHUNK_BYTES = 1024 * 1024
 
 
 class TransportError(Exception):
     pass
+
+
+def file_sha(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def check_size(total: int) -> None:
+    if total > ARCHIVE_LIMIT_BYTES:
+        raise TransportError(f"archive uncompressed limit exceeded: {total} > {ARCHIVE_LIMIT_BYTES}")
 
 
 class Github:
@@ -84,7 +98,7 @@ class Github:
             "release", "download", pointer["tag"], "--repo", self.repo, "--pattern", expected, "--dir", str(directory)
         )
         path = directory / expected
-        if sha(path.read_bytes()) != pointer["sha256"]:
+        if file_sha(path) != pointer["sha256"]:
             raise TransportError("remote archive digest mismatch")
         return path
 
@@ -120,9 +134,12 @@ class Github:
 
 def inspect_archive(path: Path, restore_db: Path | None = None) -> dict[str, Any]:
     with tarfile.open(path, "r:gz") as archive:
-        members = archive.getmembers()
-        if sum(m.size for m in members) > 512_000_000:
-            raise TransportError("archive uncompressed limit exceeded")
+        members = []
+        total = 0
+        for header in archive:
+            total += header.size
+            check_size(total)
+            members.append(header)
         names = [m.name for m in members]
         if len(names) != len(set(names)) or "manifest.json" not in names:
             raise TransportError("duplicate or missing manifest")
@@ -134,21 +151,33 @@ def inspect_archive(path: Path, restore_db: Path | None = None) -> dict[str, Any
         manifest = json.load(manifest_file)
         if manifest.get("version") != 1 or set(names) != set(manifest["files"]) | {"manifest.json"}:
             raise TransportError("manifest member mismatch")
-        db_bytes = None
-        for name, expected in manifest["files"].items():
-            member = archive.extractfile(name)
-            if member is None:
-                raise TransportError("missing archive bytes")
-            data = member.read()
-            if len(data) != expected["bytes"] or sha(data) != expected["sha256"]:
-                raise TransportError("archive file digest mismatch")
-            if name == "state.sqlite":
-                db_bytes = data
-        if db_bytes is None:
+        if "state.sqlite" not in manifest["files"]:
             raise TransportError("missing state database")
-        with tempfile.TemporaryDirectory() as temp:
+        if restore_db is not None:
+            if restore_db.exists():
+                raise TransportError("refusing to overwrite local state")
+            restore_db.parent.mkdir(parents=True, exist_ok=True)
+        # Keep the database on disk. Verify every member before making a restore visible.
+        with tempfile.TemporaryDirectory(dir=restore_db.parent if restore_db else None) as temp:
             db = Path(temp) / "state.sqlite"
-            db.write_bytes(db_bytes)
+            for name, expected in manifest["files"].items():
+                member = archive.extractfile(name)
+                if member is None:
+                    raise TransportError("missing archive bytes")
+                with member:
+                    if name == "state.sqlite":
+                        with db.open("xb") as output:
+                            shutil.copyfileobj(member, output, length=CHUNK_BYTES)
+                        size, digest = db.stat().st_size, file_sha(db)
+                    else:
+                        h = hashlib.sha256()
+                        size = 0
+                        while chunk := member.read(CHUNK_BYTES):
+                            size += len(chunk)
+                            h.update(chunk)
+                        digest = h.hexdigest()
+                if size != expected["bytes"] or digest != expected["sha256"]:
+                    raise TransportError("archive file digest mismatch")
             with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
                 if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise TransportError("restored database corrupt")
@@ -156,9 +185,17 @@ def inspect_archive(path: Path, restore_db: Path | None = None) -> dict[str, Any
                 if row is None or json.loads(row[0]) != 1:
                     raise TransportError("restored database version mismatch")
             if restore_db is not None:
-                if restore_db.exists():
-                    raise TransportError("refusing to overwrite local state")
-                atomic(restore_db, db_bytes)
+                with db.open("rb") as data:
+                    os.fsync(data.fileno())
+                try:
+                    restore_db.hardlink_to(db)
+                except FileExistsError as exc:
+                    raise TransportError("refusing to overwrite local state") from exc
+                directory = os.open(restore_db.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         return dict(manifest)
 
 
@@ -182,19 +219,22 @@ def publish(
         store.snapshot(root / "state.sqlite")
         (root / "status.json").write_bytes(encoded(status))
         files = [root / "state.sqlite", root / "status.json", *raw_files]
+        check_size(sum(p.stat().st_size for p in files))
         manifest = {
             "version": 1,
             "created_at": time.time(),
             "parent": transport.parent,
             "provenance": provenance,
-            "files": {p.name: {"sha256": sha(p.read_bytes()), "bytes": p.stat().st_size} for p in files},
+            "files": {p.name: {"sha256": file_sha(p), "bytes": p.stat().st_size} for p in files},
         }
-        (root / "manifest.json").write_bytes(encoded(manifest))
+        manifest_bytes = encoded(manifest)
+        check_size(len(manifest_bytes) + sum(p.stat().st_size for p in files))
+        (root / "manifest.json").write_bytes(manifest_bytes)
         archive = root / "batch.tar.gz"
         with tarfile.open(archive, "w:gz", compresslevel=3) as bundle:
             for file in [*files, root / "manifest.json"]:
                 bundle.add(file, arcname=file.name, recursive=False)
-        fingerprint = sha(archive.read_bytes())
+        fingerprint = file_sha(archive)
         named = root / f"batch-{fingerprint}.tar.gz"
         archive.rename(named)
         pointer = {

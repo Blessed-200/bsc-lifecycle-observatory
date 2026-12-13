@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import re
 import sqlite3
 import tarfile
 import tempfile
@@ -28,9 +29,22 @@ def read_json(transport: Github, path: str, branch: str, *, missing_ok: bool = F
     record = transport.api(f"contents/{path}?ref={branch}", missing_ok=missing_ok)
     if record is None:
         return None
-    if record.get("encoding") != "base64" or not record.get("content"):
-        raise TransportError("report file is not an inline JSON document")
-    return json.loads(base64.b64decode(record["content"]))
+    try:
+        if record.get("encoding") == "base64" and record.get("content"):
+            return json.loads(base64.b64decode(record["content"]))
+        # GitHub omits inline contents above 1 MB. Retrieve the immutable blob
+        # identified by the metadata, not the potentially moving branch tip.
+        sha = record.get("sha")
+        if record.get("type") != "file" or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise TransportError("invalid report file metadata")
+        raw = transport.command(
+            "api", "-H", "Accept: application/vnd.github.raw+json", f"repos/{transport.repo}/git/blobs/{sha}"
+        )
+        if raw is None:
+            raise TransportError("missing raw report file")
+        return json.loads(raw)
+    except ValueError as exc:
+        raise TransportError("malformed report JSON") from exc
 
 
 def read_archive(path: Path, temp: Path) -> dict[str, Any]:
