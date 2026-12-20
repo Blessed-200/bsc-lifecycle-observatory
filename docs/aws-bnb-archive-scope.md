@@ -1,0 +1,11 @@
+# AWS public BNB transaction archive: schema check
+
+The [AWS Open Data registry](https://registry.opendata.aws/aws-public-blockchain/) advertises a BNB Chain dataset maintained by BNB Chain at `s3://aws-public-blockchain/v1.1/bnb/`. An unsigned ListObjectsV2 request on December 20, 2026 (region us-east-2, delimiter slash) returned two collections under that prefix: `blocks/` and `transactions/`. No logs or receipts collection was listed there.
+
+The December 13 transaction partition has a single 7,084,918,985-byte object. We fetched the last 938,960 bytes only (HTTP 206), including the complete Parquet footer; no account, payment or credential was used. SHA-256 of that suffix: `a926b88f9bdc89c3359344cc9376ee6f479bcb0f118e7e6153319a9036a7010f`. PyArrow 26 read 15,806,993 rows across 371 groups. The first and last groups reported block numbers 139006291–139006890 and 139197673–139198140, bracketing the blocked query range 139049876–139050375. That does not certify all intervening blocks or records. The schema has transaction hash, block hash, height, index, from/to, value, gas, input and other transaction attributes, but no logs, receipt status, indexes, emitters, topics, or payloads for emitted events.
+
+## Reproduce the metadata check
+
+Send a bounded Range request to `https://aws-public-blockchain.s3.us-east-2.amazonaws.com/v1.1/bnb/transactions/date=2026-12-13/transactions.parquet` with `Range: bytes=-938960`. Verify HTTP 206, total object length and suffix digest before parsing. For metadata only, use `pyarrow.parquet.ParquetFile(io.BytesIO(b"PAR1" + suffix))` and inspect the schema and row-group statistics, not the row data. The prefixed header is a local metadata wrapper and does not validate a whole Parquet file.
+
+This is an accessible supplementary transaction source, not a way to recover missing events. Transaction `to_address` cannot substitute for the emitted log address; failed transactions and internal calls can differ from decoded input. Do not advance any cursor with this archive or count coverage or returns from it. Collection #121 and health #88 failed; the protocol cursor was still 139049875, with finalized head 140504880. No production changes or economic result.
